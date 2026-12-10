@@ -1,69 +1,49 @@
 import streamlit as st
 
 from utils.retriever import retrieve
-from utils.generator import generate_answer
-from utils.loader import load_pdf
-from utils.chunker import chunk_text
-from utils.embedder import embed_text
-from utils.vectordb import store_documents
-
-from pathlib import Path
+from utils.generator import generate_answer, rewrite_question
+from utils.vectordb import CONSUMER_PROTECTION_COLLECTION, get_collection
 
 
 st.set_page_config(
-    page_title="PDF RAG Chatbot",
-    page_icon="📚"
+    page_title="Consumer Protection Act Assistant",
+    page_icon="⚖️"
 )
 
-st.title("📚 PDF RAG Chatbot")
-st.caption("Upload a PDF and ask questions about it.")
-
-
-# -------------------------
-# PDF Upload
-# -------------------------
-
-uploaded_file = st.file_uploader(
-    "Upload a PDF",
-    type=["pdf"],
-    key="pdf_uploader"
+st.title("⚖️ Consumer Protection Act Assistant")
+st.caption(
+    "Ask questions about India's Consumer Protection Act, 2019, "
+    "E-Commerce Rules, Dark Patterns Guidelines, CCPA Regulations, and CDRC Rules."
 )
 
 
-if uploaded_file is not None:
+# -------------------------
+# Sidebar Controls
+# -------------------------
 
-    if (
-        "processed_pdf" not in st.session_state
-        or st.session_state.processed_pdf != uploaded_file.name
-    ):
+collection = get_collection(CONSUMER_PROTECTION_COLLECTION)
+chunk_count = collection.count()
 
-        temp_path = "uploaded.pdf"
+with st.sidebar:
+    st.header("Assistant Controls")
+    st.metric("Indexed Legal Chunks", chunk_count)
 
-        with open(temp_path, "wb") as f:
-            f.write(uploaded_file.getbuffer())
+    if st.button("🗑️ Clear Chat", use_container_width=True):
+        st.session_state.messages = []
+        st.rerun()
 
-        text = load_pdf(temp_path)
-
-        chunks = chunk_text(text)
-
-        with st.spinner("Creating embeddings..."):
-            documents = embed_text(chunks)
-
-        pdf_name = Path(uploaded_file.name).name
-
-        store_documents(
-            documents,
-            pdf_name
-        )
-
-        st.session_state.processed_pdf = uploaded_file.name
-        st.session_state.pdf_name = pdf_name
+    st.divider()
+    st.caption(
+        "Powered by India's Consumer Protection Act, 2019 and associated "
+        "rules, regulations, and guidelines."
+    )
 
 
-        st.success(
-            f"✅ {pdf_name} processed successfully! "
-            f"{len(chunks)} chunks stored."
-        )
+if chunk_count == 0:
+    st.warning(
+        "The Consumer Protection Act knowledge base is empty. "
+        "Run `python scripts/ingest_consumer_act.py` to index the legal PDFs in `data/Raw/`."
+    )
 
 
 # -------------------------
@@ -74,53 +54,91 @@ if "messages" not in st.session_state:
     st.session_state.messages = []
 
 
-for message in st.session_state.messages:
+# -------------------------
+# Sample Quick-Ask Buttons
+# -------------------------
 
+SAMPLE_QUESTIONS = [
+    "What are the rights of a consumer under the Consumer Protection Act, 2019?",
+    "What is the pecuniary jurisdiction of the District, State, and National Commissions?",
+    "What are dark patterns under the 2023 Guidelines?",
+    "What is the time limit for filing a consumer complaint?",
+]
+
+pending_question = None
+
+if not st.session_state.messages:
+    st.markdown("**Try asking:**")
+    cols = st.columns(2)
+    for idx, sample in enumerate(SAMPLE_QUESTIONS):
+        if cols[idx % 2].button(sample, use_container_width=True, key=f"sample_{idx}"):
+            pending_question = sample
+
+
+for message in st.session_state.messages:
     with st.chat_message(message["role"]):
-        st.write(message["content"])
+        st.markdown(message["content"])
+        if message["role"] == "assistant" and message.get("excerpts"):
+            with st.expander("📄 View Retrieved Legal Excerpts"):
+                for i, excerpt in enumerate(message["excerpts"], start=1):
+                    st.markdown(f"**Excerpt {i}**")
+                    st.caption(" ".join(excerpt.split()))
+                    if i < len(message["excerpts"]):
+                        st.divider()
 
 
 # -------------------------
 # Chat Input
 # -------------------------
 
-question = st.chat_input(
-    "Ask something about the PDF..."
+user_input = st.chat_input(
+    "Ask a question about the Consumer Protection Act, 2019..."
 )
+question = pending_question or user_input
 
 
 if question:
-
     with st.chat_message("user"):
-        st.write(question)
+        st.markdown(question)
+
+    history_before = list(st.session_state.messages)
 
     st.session_state.messages.append({
         "role": "user",
         "content": question
     })
 
+    excerpts = []
 
-    results = retrieve(
-        question,
-        pdf_name = st.session_state.pdf_name
+    if chunk_count == 0:
+        answer = (
+            "The Consumer Protection Act knowledge base has not been indexed yet. "
+            "Please run `python scripts/ingest_consumer_act.py` first."
         )
-
-    context = "\n\n".join(
-        results["documents"][0]
-    )
-
-
-    answer = generate_answer(
-        question,
-        context
-    )
-
+    else:
+        with st.spinner("Searching Consumer Protection Act documents..."):
+            search_query = rewrite_question(question, history_before)
+            results = retrieve(search_query, top_k=10)
+            excerpts = results.get("documents", [[]])[0]
+            context = "\n\n---\n\n".join(excerpts)
+            answer = generate_answer(question, context)
 
     with st.chat_message("assistant"):
-        st.write(answer)
-
+        st.markdown(answer)
+        if excerpts:
+            with st.expander("📄 View Retrieved Legal Excerpts"):
+                for i, excerpt in enumerate(excerpts, start=1):
+                    st.markdown(f"**Excerpt {i}**")
+                    st.caption(" ".join(excerpt.split()))
+                    if i < len(excerpts):
+                        st.divider()
 
     st.session_state.messages.append({
         "role": "assistant",
-        "content": answer
+        "content": answer,
+        "excerpts": excerpts,
     })
+
+    if pending_question:
+        st.rerun()
+

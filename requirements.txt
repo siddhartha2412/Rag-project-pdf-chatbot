@@ -3,6 +3,5 @@ google-genai
 pymupdf
 sentence-transformers
 streamlit
-torchvision
 langchain-text-splitters
 python-dotenv
