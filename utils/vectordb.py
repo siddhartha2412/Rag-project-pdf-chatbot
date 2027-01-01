@@ -28,12 +28,13 @@ def store_documents(
         ids.append(f"{pdf_name}_chunk_{i}")
         texts.append(doc["text"])
         embeddings.append(doc["embedding"])
-        metadatas.append(
-            {
-                "source": pdf_name,
-                "chunk": i,
-            }
-        )
+        meta = {
+            "source": pdf_name,
+            "chunk": i,
+        }
+        if "page" in doc:
+            meta["page"] = int(doc["page"])
+        metadatas.append(meta)
 
     for start in range(0, len(ids), batch_size):
         end = start + batch_size
@@ -43,3 +44,32 @@ def store_documents(
             embeddings=embeddings[start:end],
             metadatas=metadatas[start:end],
         )
+
+
+def list_indexed_pdfs(collection_name: str = DEFAULT_COLLECTION) -> list[str]:
+    """Return a sorted list of unique PDF filenames stored in the collection."""
+    target_collection = get_collection(collection_name)
+    if target_collection.count() == 0:
+        return []
+    data = target_collection.get(include=["metadatas"])
+    sources = {
+        meta["source"]
+        for meta in data.get("metadatas", [])
+        if meta and "source" in meta
+    }
+    return sorted(sources)
+
+
+def delete_pdf(pdf_name: str, collection_name: str = DEFAULT_COLLECTION):
+    """Delete all chunks belonging to a specific PDF."""
+    target_collection = get_collection(collection_name)
+    target_collection.delete(where={"source": pdf_name})
+
+
+def clear_collection(collection_name: str = DEFAULT_COLLECTION):
+    """Delete and recreate the collection to remove all indexed PDFs."""
+    try:
+        client.delete_collection(name=collection_name)
+    except Exception:
+        pass
+    return client.get_or_create_collection(name=collection_name)
